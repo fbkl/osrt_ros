@@ -421,25 +421,26 @@ class GetPointFromMarkers:public GetPoint
 			ROS_WARN_THROTTLE(1,"Transform is not yet available, points won't be updated!");
 			return; }
 
-		//TODO:REPLACE
 		for (const auto& this_marker_name:markerNames)
 			//			for (const auto& [this_marker_name, this_Marker] : marker_map)
 		{
 
 			// now we find the latest marker in the unordered map
-			const auto& this_Marker = marker_map[this_marker_name];
+			// Laut Claudes this breaks if we dont have a marker at all, because it will be invented and not be marked as occluded.
+			//const auto& this_Marker = marker_map[this_marker_name];
 
-			auto v = transform_marker(this_Marker) ;
-
-
-			// since the name order is fixed, this order should also be fixed, so it is okay
-
-			if (this_Marker.occluded)
-				actualObservations.push_back(missing_marker);
-			else
-				actualObservations.push_back(v);
-
-			accuracyOfObservations.push_back(this_Marker.occluded ? NAN : 1.0); // according to claude this is not what simtk wants at all :D
+			auto it = marker_map.find(this_marker_name);
+			const bool missing = (it == marker_map.end());
+                        if (missing || it->second.occluded)
+                        {
+                                if (missing) ROS_WARN_THROTTLE(5, "vicon never labelled a marker named [%s], treating it as occluded",
+                                                this_marker_name.c_str());
+                                actualObservations.push_back(missing_marker);
+                                accuracyOfObservations.push_back(NAN);
+                                continue;
+                        }
+			actualObservations.push_back(transform_marker(it->second)) ;
+			accuracyOfObservations.push_back(1.0); // according to claude this is not what simtk wants at all :D
 
 		}
 		markerObservations.first = actualObservations;
