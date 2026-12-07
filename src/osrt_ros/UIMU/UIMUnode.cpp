@@ -1,4 +1,5 @@
 #include "osrt_ros/UIMU/UIMUnode.h"
+#include <cmath>
 
 
 
@@ -231,6 +232,16 @@ void UIMUnode::calibrate_ik()
 			{
 				SimTK::Vec3 p_G = pclb->mt[i];
 				std::string markername = pointGetter->markerNames[i];
+				// NaN means that marker had zero valid observations in the whole
+				// calibration window. Keep whatever the .osim authored for it: a
+				// measured location is better than one invented from no data.
+				if (std::isnan(p_G[0]) || std::isnan(p_G[1]) || std::isnan(p_G[2]))
+				{
+					ROS_ERROR_STREAM("marker " << markername << " was never seen during "
+							"calibration, KEEPING its authored location instead of "
+							"overwriting it. Check that vicon is labelling it.");
+					continue;
+				}
 				ROS_INFO_STREAM("marker"<< markername <<" pos we measured: " << p_G);
 				OpenSim::Marker& opensimMarker = model->updMarkerSet().get(markername); 
 				ROS_INFO_STREAM("marker"<< markername <<" pos it had before: " << opensimMarker.get_location());

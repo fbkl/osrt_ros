@@ -116,9 +116,18 @@ class PointCalibrator
 			for (size_t i = 0; i < numSensors; ++i)
 			{
 				if (counts[i] ==0) 
+				{
 					ROS_ERROR_STREAM("marker " << (i < pointGetter->markerNames.size() ?
 								pointGetter->markerNames[i] : std::to_string(i))
 							<< " has zero valid observations!!!");
+					// It was Vec3(0) here, and the caller wrote that straight into the
+					// model as a real location, so an arm marker that happened to be
+					// occluded for the whole calibration window got moved to wherever
+					// the GROUND ORIGIN lands in its parent frame. That is half a metre
+					// or more, silently, on exactly the markers most likely to be
+					// occluded. NaN instead, and the caller skips it.
+					_mt[i] = SimTK::Vec3(SimTK::NaN);
+				}
 				else
 					_mt[i]/=counts[i];
 			}
