@@ -2,37 +2,61 @@
 #
 #   rosrun osrt_ros pose_player.py $(rospack find osrt_ros)/config/iiwa14_poses.yaml --pose parked
 #
-# The smartPAD displays joint angles in degrees, so this file is in degrees and
-# pose_player converts. The iiwa is seven revolute joints and the base is welded,
-# so there is no translational coordinate here to get that conversion wrong.
-units: degrees
+# UNITS CHANGED 2026-12-03: this file is now RADIANS AND METRES, not degrees.
+#
+# Why: the model gained a table with a 4 DOF joint (ground_table), so the pose
+# now contains translational coordinates as well as rotational ones.
+# pose_player.py converts with math.radians() across the WHOLE pose when
+# units is degrees, and its own comment says so: "Translational coordinates are
+# metres and must NOT be converted ... on a model with a free base, write that
+# pose in radians/metres instead." A table_tx of 0.5527 m would have arrived as
+# 0.0096, wrong by a factor of 57, with nothing to warn you.
+#
+# The smartPAD still shows degrees, so every joint keeps its degree value in a
+# trailing comment. Change the comment whenever you change the number.
+#
+# THE TABLE COORDINATES ARE DUPLICATED HERE. They are also default_value in
+# iiwa14_dual_markerset.osim, which is the authoritative copy, measured from the
+# four link0 markers. They are repeated in this file only so that set_pose
+# RE-ASSERTS them: without that, anything that moves the table coordinates (an
+# under-constrained IK solve, for instance) leaves them moved, and nothing puts
+# them back. If you re-measure the table, change BOTH places or they drift
+# apart silently. Locking the four coordinates in the .osim is the better fix;
+# this is the belt to that pair of braces.
+units: radians
 
 poses:
-  # Every coordinate at zero: the model's default, and the arm's own zero pose.
-  # Calibrating here is the only case where the old default-pose assumption was
-  # actually true.
+  # Every ARM coordinate at zero: the model's default and the arm's own zero
+  # pose. The table is NOT zeroed, because where the table stands is a fact
+  # about the room, not part of the arm's pose.
   zero:
-    joint_0_coord_0: 0.0
-    joint_1_coord_0: 0.0
-    joint_2_coord_0: 0.0
-    joint_3_coord_0: 0.0
-    joint_4_coord_0: 0.0
-    joint_5_coord_0: 0.0
-    joint_6_coord_0: 0.0
+    joint_0_coord_0: +0.000000   # +0.00 deg
+    joint_1_coord_0: +0.000000   # +0.00 deg
+    joint_2_coord_0: +0.000000   # +0.00 deg
+    joint_3_coord_0: +0.000000   # +0.00 deg
+    joint_4_coord_0: +0.000000   # +0.00 deg
+    joint_5_coord_0: +0.000000   # +0.00 deg
+    joint_6_coord_0: +0.000000   # +0.00 deg
+    # the table, see the note at the top of this file
+    table_rotation:  +3.026600   # 173.411 deg, measured 2026-11-30
+    table_tx:        +0.552700   # metres, map/vicon X
+    table_ty:        +0.027700   # metres, map/vicon Y
+    table_tz:        +0.020500   # metres, map/vicon Z, up
 
-  # TODO 2026-10-22: the pose the arm was PARKED in when the vicon template
-  # iiwa14_templaterino.vst was built and the markers were stuck on. Read the
-  # seven values off the smartPAD and replace the nulls -- until then this pose
-  # will be rejected by the service.
-  #
-  # This is the pose that matters: the marker body-frame locations have to be
-  # solved against it, because it is the pose the measured marker positions
-  # belong to.
+  # The pose the arm was PARKED in when the vicon template was built and the
+  # markers were stuck on. This is the pose that matters: the measured marker
+  # body-frame locations in iiwa14_dual_markerset.osim were solved against it,
+  # so calibration has to happen here or the numbers mean nothing.
   parked:
-    joint_0_coord_0: 12.65
-    joint_1_coord_0: 41.59
-    joint_2_coord_0: -7.22
-    joint_3_coord_0: -59.04
-    joint_4_coord_0: 13.51
-    joint_5_coord_0: 97.52
-    joint_6_coord_0: -19.79
+    joint_0_coord_0: +0.220784   # +12.65 deg
+    joint_1_coord_0: +0.725882   # +41.59 deg
+    joint_2_coord_0: -0.126013   # -7.22 deg
+    joint_3_coord_0: -1.030442   # -59.04 deg
+    joint_4_coord_0: +0.235794   # +13.51 deg
+    joint_5_coord_0: +1.702045   # +97.52 deg
+    joint_6_coord_0: -0.345401   # -19.79 deg
+    # the table, see the note at the top of this file
+    table_rotation:  +3.026600   # 173.411 deg, measured 2026-11-30
+    table_tx:        +0.552700   # metres, map/vicon X
+    table_ty:        +0.027700   # metres, map/vicon Y
+    table_tz:        +0.020500   # metres, map/vicon Z, up
