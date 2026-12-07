@@ -27,6 +27,7 @@
 #include "std_msgs/String.h"
 #include "std_msgs/Float64.h"
 #include "std_msgs/Int64.h"
+#include "visualization_msgs/MarkerArray.h"
 #include "geometry_msgs/PoseStamped.h"
 #include "opensimrt_msgs/Labels.h"
 #include "opensimrt_msgs/SetModelPoseSrv.h"
@@ -89,6 +90,14 @@ class UIMUnode: Ros::CommonNode
 		OpenSim::TimeSeriesTable_<SimTK::Vec3> posLogger;
 
 		ros::Publisher time_pub, time_ik_pub;
+		// Draws what the SOLVER sees, which is not what vicon_rviz_markers draws.
+		// Three namespaces on one topic so each can be toggled in rviz:
+		//   model_markers    cyan, where the MODEL thinks its markers are, after calibration
+		//   observed_markers orange, what actually reached the solver, post transform and occlusion
+		//   residuals        red sticks between the two, plus a name label on the bad ones
+		ros::Publisher model_marker_pub;
+		double model_marker_radius = 0.012;
+		double model_marker_label_threshold = 0.01; // metres, label anything worse than this
 		ros::ServiceServer calibrationService, setPoseService, ikEnableService, ikDisableService;
 		UIMUInputDriver *driver = nullptr;
 		InverseKinematics * ik = nullptr;
@@ -141,6 +150,7 @@ class UIMUnode: Ros::CommonNode
 		double last_time = -1.1;
 		void run();
 
+		void publishModelMarkers(const ros::Time& stamp, const TransObs& observations);
 		void resetIK();
 		SimTK::State actualModelState; // we have the state belonging to the UIMU node now
 

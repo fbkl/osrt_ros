@@ -1,5 +1,6 @@
 #include "osrt_ros/UIMU/UIMUnode.h"
 #include <cmath>
+#include <algorithm>
 
 
 
@@ -216,6 +217,8 @@ void UIMUnode::calibrate_ik()
 		// we want to calibrate IK in the position in which it is in right now, but for the 
 		// positional markers, this maybe messes up the model. Anyway, doing it like this
 		SimTK::Vector savedQ = actualModelState.getQ();
+		// (magnitude in mm, marker name), summarised after the loop
+		std::vector<std::pair<double, std::string>> moves;
 
 		//model.set() = pclb->model;
 		// i used a make_unique, i think, so it should work by default
@@ -250,8 +253,36 @@ void UIMUnode::calibrate_ik()
 
 				ROS_INFO_STREAM("marker"<< markername <<" pos it will have now: " << p_F);
 
+				// HOW FAR calibrate is about to move this marker IS the pose error at
+				// that link, converted into marker space. If the model were already in
+				// the right pose, this would be vicon noise, a few tenths of a mm.
+				// Anything bigger is pose error being silently laundered into the
+				// marker set, and NO residual can see it afterwards, because calibrate
+				// makes the residual zero by construction. This number is the only
+				// non-circular check there is at calibration time.
+				const double moved_mm = (p_F - opensimMarker.get_location()).norm() * 1000.0;
+				moves.emplace_back(moved_mm, markername);
+				if (moved_mm > 2.0)
+					ROS_WARN_STREAM("CALIBRATE is moving marker " << markername << " by "
+							<< moved_mm << " mm. That is pose error, not marker error.");
+
 				opensimMarker.set_location(p_F);
 			}
+		if (!moves.empty())
+		{
+			std::sort(moves.begin(), moves.end(),
+					[](const std::pair<double,std::string>& a,
+					   const std::pair<double,std::string>& b){ return a.first > b.first; });
+			double sum = 0.0;
+			for (const auto& m : moves) sum += m.first;
+			std::string worst;
+			for (size_t i = 0; i < moves.size() && i < 5; ++i)
+				worst += " " + moves[i].second + "=" + std::to_string((int)(moves[i].first+0.5)) + "mm";
+			ROS_WARN_STREAM("CALIBRATE POSE ERROR REPORT: " << moves.size() << " markers moved, mean "
+					<< (sum/moves.size()) << " mm, worst" << worst
+					<< ". Sub-mm means the pose was right. Centimetres means you just "
+					"baked a wrong pose into the marker set.");
+		}
 		ROS_YE("positional markers calibration is wip,,, we sorta finished bro!");
 
 		//laut claude we only need to reset the model here (this was checked and seems to be fine), so:
@@ -267,6 +298,135 @@ void UIMUnode::calibrate_ik()
 	chrono::high_resolution_clock::time_point t2=chrono::high_resolution_clock::now() ;
 
 	ROS_YE(bar << "calibrate_ik call duration in ms:"<<magenta<<chrono::duration_cast<chrono::milliseconds>(t2-t1).count()<<bar <<reset);
+}
+
+void UIMUnode::publishModelMarkers(const ros::Time& stamp, const TransObs& observations)
+{
+	if (!usePositionMarkers || pointGetter == nullptr || model == nullptr) return;
+	// Nothing is looking, so do not pay for it. rviz subscribing is the on switch.
+	if (model_marker_pub.getNumSubscribers() == 0) return;
+
+	const auto& names = pointGetter->markerNames;
+	// The point getter transforms every observation INTO world_tf_reference and the
+	// solver compares them against model ground positions without transforming again,
+	// so ground and world_tf_reference are the same frame by construction. Drawing in
+	// anything else here would be inventing a transform the IK never applies.
+	const std::string frame = pointGetter->world_tf_reference;
+
+	std::vector<SimTK::Vec3> modelPos;
+	modelPos.reserve(names.size());
+	{
+		// calibrate_ik() rewrites marker locations and reinitialises the state under
+		// this same lock, so read the model under it too.
+		std::lock_guard<std::mutex> lock(ik_mtx);
+		model->realizePosition(actualModelState);
+		for (const auto& name : names)
+		{
+			const int ix = model->getMarkerSet().getIndex(name);
+			if (ix < 0)
+			{
+				ROS_WARN_THROTTLE(10, "marker [%s] is in the marker list but not in the "
+						"model, not drawing it", name.c_str());
+				modelPos.push_back(SimTK::Vec3(SimTK::NaN));
+				continue;
+			}
+			modelPos.push_back(model->getMarkerSet().get(ix).getLocationInGround(actualModelState));
+		}
+	}
+
+	visualization_msgs::MarkerArray array;
+
+	// Clear first, so a marker that stops being drawn (renamed, or its label dropping
+	// back under the threshold) actually disappears instead of being left behind.
+	visualization_msgs::Marker clear_all;
+	clear_all.header.stamp = stamp;
+	clear_all.header.frame_id = frame;
+	clear_all.action = visualization_msgs::Marker::DELETEALL;
+	array.markers.push_back(clear_all);
+
+	visualization_msgs::Marker spheres;
+	spheres.header.stamp = stamp;
+	spheres.header.frame_id = frame;
+	spheres.ns = "model_markers";
+	spheres.id = 0;
+	spheres.type = visualization_msgs::Marker::SPHERE_LIST;
+	spheres.action = visualization_msgs::Marker::ADD;
+	spheres.pose.orientation.w = 1.0;
+	spheres.scale.x = spheres.scale.y = spheres.scale.z = 2.0 * model_marker_radius;
+	spheres.color.r = 0.0; spheres.color.g = 0.95; spheres.color.b = 1.0; spheres.color.a = 0.9;
+
+	visualization_msgs::Marker seen = spheres;
+	seen.ns = "observed_markers";
+	seen.id = 1;
+	seen.scale.x = seen.scale.y = seen.scale.z = 1.3 * model_marker_radius;
+	seen.color.r = 1.0; seen.color.g = 0.55; seen.color.b = 0.0; seen.color.a = 0.9;
+
+	visualization_msgs::Marker lines;
+	lines.header = spheres.header;
+	lines.ns = "residuals";
+	lines.id = 2;
+	lines.type = visualization_msgs::Marker::LINE_LIST;
+	lines.action = visualization_msgs::Marker::ADD;
+	lines.pose.orientation.w = 1.0;
+	lines.scale.x = 0.002;
+	lines.color.r = 1.0; lines.color.g = 0.1; lines.color.b = 0.1; lines.color.a = 1.0;
+
+	const bool have_obs = (observations.first.size() == names.size() &&
+			observations.second.size() == names.size());
+	if (!have_obs && !observations.first.empty())
+		ROS_WARN_THROTTLE(10, "observation array is %u long but there are %u marker names, "
+				"drawing the model markers only",
+				(unsigned)observations.first.size(), (unsigned)names.size());
+
+	int label_id = 100;
+	for (size_t i = 0; i < names.size(); ++i)
+	{
+		const SimTK::Vec3& m = modelPos[i];
+		if (std::isnan(m[0])) continue;
+
+		geometry_msgs::Point pm;
+		pm.x = m[0]; pm.y = m[1]; pm.z = m[2];
+		spheres.points.push_back(pm);
+
+		if (!have_obs) continue;
+		// NaN accuracy is the point getter's way of saying occluded or never labelled.
+		if (std::isnan(observations.second[i])) continue;
+		const SimTK::Vec3& o = observations.first[i];
+		if (std::isnan(o[0]) || std::isnan(o[1]) || std::isnan(o[2])) continue;
+
+		geometry_msgs::Point po;
+		po.x = o[0]; po.y = o[1]; po.z = o[2];
+		seen.points.push_back(po);
+		lines.points.push_back(pm);
+		lines.points.push_back(po);
+
+		const double residual = (m - o).norm();
+		if (residual > model_marker_label_threshold)
+		{
+			visualization_msgs::Marker label;
+			label.header = spheres.header;
+			label.ns = "residuals";
+			label.id = label_id++;
+			label.type = visualization_msgs::Marker::TEXT_VIEW_FACING;
+			label.action = visualization_msgs::Marker::ADD;
+			label.pose.orientation.w = 1.0;
+			// halfway along the stick, so the text sits on the error it describes
+			label.pose.position.x = 0.5 * (m[0] + o[0]);
+			label.pose.position.y = 0.5 * (m[1] + o[1]);
+			label.pose.position.z = 0.5 * (m[2] + o[2]);
+			label.scale.z = 0.02;
+			label.color.r = 1.0; label.color.g = 0.9; label.color.b = 0.3; label.color.a = 1.0;
+			char buf[128];
+			snprintf(buf, sizeof(buf), "%s %.0fmm", names[i].c_str(), residual * 1000.0);
+			label.text = buf;
+			array.markers.push_back(label);
+		}
+	}
+
+	array.markers.push_back(spheres);
+	if (!seen.points.empty())  array.markers.push_back(seen);
+	if (!lines.points.empty()) array.markers.push_back(lines);
+	model_marker_pub.publish(array);
 }
 
 // Attention, the caller needs to hold the mutex
@@ -519,6 +679,15 @@ void UIMUnode::onInit()
 	ikEnableService = nh.advertiseService("ik_enable", &UIMUnode::ikEnableSrv, this);
 	ikDisableService = nh.advertiseService("ik_disable", &UIMUnode::ikDisableSrv, this);
 
+	// What the solver actually sees, for rviz. Deliberately separate from
+	// vicon_rviz_markers: that one draws every marker vicon publishes, this one draws
+	// the MODEL's markers at the current state and the observations that survived the
+	// transform and the occlusion filter. When those two disagree, the picture tells
+	// you which marker and in which direction, which a single rms number cannot.
+	nh.param<double>("model_marker_radius", model_marker_radius, 0.012);
+	nh.param<double>("model_marker_label_threshold", model_marker_label_threshold, 0.01);
+	model_marker_pub = nh.advertise<visualization_msgs::MarkerArray>("model_markers", 1);
+
 	if (useOrientationMarkers){
 		ROS_DEBUG_STREAM("Staring UIMUInputDriver with tf_frame_prefix: [" << tf_frame_prefix << "] and rate: [" << rate <<"]" );
 		driver = new UIMUInputDriver(imuObservationOrder,tf_frame_prefix,rate*2); //uses tf server
@@ -672,6 +841,11 @@ void UIMUnode::run() {
 				addEvent((ik_enabled? "no_new_data":"ik_disabled")+std::to_string(ij),msg);
 				ROS_WARN_THROTTLE(5,"IK DISABLED (or no new data) publishing model state only, not solving!");
 				pub.publish(msg); 
+				// Draw here too, and this is the important one: with IK disabled and the
+				// model sitting in the posed configuration, this is the picture of how
+				// well the recorded pose matches reality BEFORE the solver gets a chance
+				// to hide the difference by moving the joints.
+				publishModelMarkers(h.stamp, markerObservations.first);
 				r->sleep();
 				continue;
 			}
@@ -692,8 +866,10 @@ void UIMUnode::run() {
 				pose = ik->solve(
 						{this_time, markerObservations.first.first, transformedOris });
 				actualModelState.updQ() = pose.q;
+				ROS_INFO_STREAM_THROTTLE(1,"rms error for the pose:::::: " << pose.rms);
 			}
 			addEvent("ik"+std::to_string(ij),msg);
+			publishModelMarkers(h.stamp, markerObservations.first);
 			//sumDelayMS += chrono::duration_cast<chrono::milliseconds>(t2 - t1).count();
 
 			//msg.data.push_back(pose.t);

@@ -40,6 +40,7 @@ find_package(catkin REQUIRED COMPONENTS
 	tf2
 	tf2_ros
 	urdf
+	visualization_msgs
         vicon_bridge
 	)
 find_package(assimp REQUIRED)
