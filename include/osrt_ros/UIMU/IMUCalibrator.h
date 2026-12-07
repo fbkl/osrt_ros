@@ -120,6 +120,15 @@ namespace OpenSimRT {
 				impl(new DriverErasure(std::forward<const UIMUInputDriver* const>(driver))) 
 		{
 			//setup should be run when we are about to calibrate, not when we create the object
+
+			// The parent frame of every debug TF this class emits. It used to be
+			// assigned in setup(), which only runs on the FIRST calibration -- but
+			// calibrate_ik() is also reached from the two dynamic_reconfigure
+			// callbacks, and those fire once at node startup, before any calibration.
+			// So R_GoGi1 and R_GoGi1_nominal went out with an EMPTY frame_id and tf2
+			// dropped them on the floor. Default it where the object is born; setup()
+			// setting it again is harmless.
+			sameHeader.frame_id = "opensim_frame";
 			nhandle = ros::NodeHandle("~");
 			auto ghandle = ros::NodeHandle();
 			nhandle.param<std::string>("debug_reference_frame",debug_reference_frame,"map");

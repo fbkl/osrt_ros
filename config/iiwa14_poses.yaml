@@ -23,6 +23,14 @@
 # them back. If you re-measure the table, change BOTH places or they drift
 # apart silently. Locking the four coordinates in the .osim is the better fix;
 # this is the belt to that pair of braces.
+#
+# SIX table coordinates now, not four: table_pitch and table_roll were added to
+# ground_table on 2026-12-07, because the whole ground->link_0 chain had exactly
+# ONE rotation in it (yaw), and a table that cannot lean forces the SEVEN ARM
+# JOINTS to absorb any real tilt. They are re-asserted at ZERO here for exactly
+# the reason above: they are unlocked, so an IK solve can move them, and without
+# these two lines nothing ever puts them back. Change BOTH places when the tilt
+# is actually measured.
 units: radians
 
 poses:
@@ -39,6 +47,8 @@ poses:
     joint_6_coord_0: +0.000000   # +0.00 deg
     # the table, see the note at the top of this file
     table_rotation:  +3.026600   # 173.411 deg, measured 2026-11-30
+    table_pitch:     +0.000000   # added 2026-12-07, see the note at the top
+    table_roll:      +0.000000   # added 2026-12-07, see the note at the top
     table_tx:        +0.552700   # metres, map/vicon X
     table_ty:        +0.027700   # metres, map/vicon Y
     table_tz:        +0.020500   # metres, map/vicon Z, up
@@ -47,7 +57,7 @@ poses:
   # markers were stuck on. This is the pose that matters: the measured marker
   # body-frame locations in iiwa14_dual_markerset.osim were solved against it,
   # so calibration has to happen here or the numbers mean nothing.
-  parked:
+  parked_old:
     joint_0_coord_0: +0.220784   # +12.65 deg
     joint_1_coord_0: +0.725882   # +41.59 deg
     joint_2_coord_0: -0.126013   # -7.22 deg
@@ -57,6 +67,28 @@ poses:
     joint_6_coord_0: -0.345401   # -19.79 deg
     # the table, see the note at the top of this file
     table_rotation:  +3.026600   # 173.411 deg, measured 2026-11-30
+    table_pitch:     +0.000000   # added 2026-12-07, see the note at the top
+    table_roll:      +0.000000   # added 2026-12-07, see the note at the top
+    table_tx:        +0.552700   # metres, map/vicon X
+    table_ty:        +0.027700   # metres, map/vicon Y
+    table_tz:        +0.020500   # metres, map/vicon Z, up
+  
+    ##wtf the arm moved somehow, or i am crazy, anyway, the pose rn is  np.deg2rad([ 10.31, 41.65, -9.58, -51.55, -0.58, 101.47, -19.79])
+    #array([ 0.17994345,  0.72692963, -0.16720254, -0.89971723, -0.01012291,
+    #        1.77098559, -0.34540066])
+  
+  parked:
+    joint_0_coord_0: +0.179943
+    joint_1_coord_0: +0.726929
+    joint_2_coord_0: -0.167202
+    joint_3_coord_0: -0.899717
+    joint_4_coord_0: -0.010122
+    joint_5_coord_0: +1.770985
+    joint_6_coord_0: -0.345400
+    # the table, see the note at the top of this file
+    table_rotation:  +3.026600   # 173.411 deg, measured 2026-11-30
+    table_pitch:     +0.000000   # added 2026-12-07, see the note at the top
+    table_roll:      +0.000000   # added 2026-12-07, see the note at the top
     table_tx:        +0.552700   # metres, map/vicon X
     table_ty:        +0.027700   # metres, map/vicon Y
     table_tz:        +0.020500   # metres, map/vicon Z, up

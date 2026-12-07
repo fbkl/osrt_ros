@@ -28,6 +28,8 @@
 #include "std_msgs/Float64.h"
 #include "std_msgs/Int64.h"
 #include "visualization_msgs/MarkerArray.h"
+#include <interactive_markers/interactive_marker_server.h>
+#include <interactive_markers/menu_handler.h>
 #include "geometry_msgs/PoseStamped.h"
 #include "opensimrt_msgs/Labels.h"
 #include "opensimrt_msgs/SetModelPoseSrv.h"
@@ -151,6 +153,29 @@ class UIMUnode: Ros::CommonNode
 		void run();
 
 		void publishModelMarkers(const ros::Time& stamp, const TransObs& observations);
+
+		// Manual base-pose handle: a 6-dof rviz handle on one joint (the table, by
+		// default) so the recorded pose can be corrected BY HAND while IK is off.
+		// calibrate() zeroes the marker residual by construction, so the residual can
+		// never tell you the pose was wrong -- your eyes and this handle can. The
+		// solve is convention-free (finite differences on the model's own
+		// getTransformInGround) and it reports the part of your drag the joint could
+		// not represent, which for a joint with hard-zero rotation axes is the tilt.
+		std::unique_ptr<interactive_markers::InteractiveMarkerServer> pose_handle_server;
+		std::unique_ptr<interactive_markers::MenuHandler> pose_handle_menu;
+		visualization_msgs::InteractiveMarker pose_handle_marker;
+		interactive_markers::MenuHandler::EntryHandle pose_handle_menu_snap = 0;
+		interactive_markers::MenuHandler::EntryHandle pose_handle_menu_dump = 0;
+		std::string pose_handle_joint = "ground_table";
+		std::string pose_handle_frame;
+		double pose_handle_scale = 0.35;
+		bool pose_handle_on = true;
+		void setupPoseHandle();
+		void refreshPoseHandle();
+		void dumpPoseHandleYaml();
+		void poseHandleFeedback(const visualization_msgs::InteractiveMarkerFeedbackConstPtr& fb);
+		bool movePoseHandleJoint(const SimTK::Transform& X_G_C_req,
+				SimTK::Transform& X_G_C_achieved, std::string& report);
 		void resetIK();
 		SimTK::State actualModelState; // we have the state belonging to the UIMU node now
 

@@ -1,6 +1,7 @@
 #include "osrt_ros/UIMU/UIMUnode.h"
 #include <cmath>
 #include <algorithm>
+#include <sstream>
 
 
 
@@ -429,6 +430,392 @@ void UIMUnode::publishModelMarkers(const ros::Time& stamp, const TransObs& obser
 	model_marker_pub.publish(array);
 }
 
+// ---------------------------------------------------------------------------
+// Manual base-pose handle
+// ---------------------------------------------------------------------------
+//
+// WHY THIS EXISTS. After `pose it` the model holds the pose we RECORDED, so the
+// arm ought to be sitting inside its own mesh. It is not. The base geometry is
+// slightly wrong -- the table rolls on casters, the standoffs are 15 mm of
+// unknown surface, nobody has measured where the floor is -- and `calibrate`
+// cannot tell you any of that, because it moves the model markers ONTO the
+// observations and drives the residual to zero whatever the pose was. So the
+// only way to judge the pose is to look at it, and the only way to look at it
+// usefully is to be able to move it by hand.
+//
+// IT NEVER GUESSES THE JOINT'S CONVENTION. To find the coordinates that put the
+// child frame where you dragged it, it asks the model what the child frame does
+// when each coordinate moves (finite differences on getTransformInGround) and
+// takes a damped least-squares step. That is true for ANY joint and it picks up
+// new coordinates for free: add table_pitch to the .osim and the handle starts
+// using it with no code change here.
+//
+// IT ALSO TELLS YOU WHAT IT COULD NOT DO. The leftover between what you asked
+// for and what the joint can represent is reported on every drag. For
+// ground_table as authored today that leftover is ALL OF THE TILT, because
+// rotation2 and rotation3 of its SpatialTransform are hard zeros with no
+// coordinate attached: the model's table physically cannot lean. Dragging the
+// handle is how you find that out in one second instead of in a week.
+void UIMUnode::setupPoseHandle()
+{
+	ros::NodeHandle pnh("~");
+	pnh.param<bool>("pose_handle", pose_handle_on, true);
+	pnh.param<std::string>("pose_handle_joint", pose_handle_joint, "ground_table");
+	pnh.param<double>("pose_handle_scale", pose_handle_scale, 0.35);
+	pnh.param<std::string>("pose_handle_frame", pose_handle_frame, "");
+
+	if (!pose_handle_on)
+	{
+		ROS_INFO_STREAM("pose handle disabled by ~pose_handle");
+		return;
+	}
+	if (model == nullptr)
+	{
+		ROS_ERROR_STREAM("no model, no pose handle");
+		return;
+	}
+	// Same frame the model markers are drawn in, for the same reason: the point
+	// getter transforms observations INTO world_tf_reference and the solver
+	// compares them to model ground positions without transforming again, so
+	// ground and world_tf_reference are one frame by construction.
+	if (pose_handle_frame.empty())
+	{
+		if (pointGetter != nullptr)
+			pose_handle_frame = pointGetter->world_tf_reference;
+		else
+		{
+			ROS_WARN_STREAM("no point getter and no ~pose_handle_frame set, so there is no "
+					"frame to draw the pose handle in. Set ~pose_handle_frame if you "
+					"want one on this node.");
+			return;
+		}
+	}
+	if (model->getJointSet().getIndex(pose_handle_joint) < 0)
+	{
+		ROS_ERROR_STREAM("~pose_handle_joint is [" << pose_handle_joint << "] but the model has "
+				"no such joint, not creating a pose handle");
+		return;
+	}
+
+	pose_handle_server.reset(new interactive_markers::InteractiveMarkerServer(
+				pnh.resolveName("pose_handle"), "", false));
+	pose_handle_menu.reset(new interactive_markers::MenuHandler());
+	pose_handle_menu_snap = pose_handle_menu->insert("snap handle back onto the model",
+			boost::bind(&UIMUnode::poseHandleFeedback, this, _1));
+	pose_handle_menu_dump = pose_handle_menu->insert("print coordinates (yaml) to the log",
+			boost::bind(&UIMUnode::poseHandleFeedback, this, _1));
+
+	visualization_msgs::InteractiveMarker im;
+	im.header.frame_id = pose_handle_frame;
+	im.name = "base_pose";
+	im.description = pose_handle_joint + " -- drag me with IK OFF";
+	im.scale = pose_handle_scale;
+
+	// A translucent ball so there is always something to grab and right-click.
+	visualization_msgs::Marker ball;
+	ball.type = visualization_msgs::Marker::SPHERE;
+	ball.scale.x = ball.scale.y = ball.scale.z = pose_handle_scale * 0.25;
+	ball.color.r = 1.0; ball.color.g = 0.85; ball.color.b = 0.15; ball.color.a = 0.55;
+
+	visualization_msgs::InteractiveMarkerControl ballc;
+	ballc.always_visible = true;
+	ballc.interaction_mode = visualization_msgs::InteractiveMarkerControl::MENU;
+	ballc.name = "menu";
+	ballc.markers.push_back(ball);
+	im.controls.push_back(ballc);
+
+	// All SIX handles, even though ground_table only owns four coordinates. You
+	// have to be able to ASK for the tilt in order to be told it does not exist.
+	//
+	// rviz reads a control's axis as its LOCAL X after applying this quaternion,
+	// so (w,x)=(1,1) is the x axis, (w,y)=(1,1) rotates x onto -z and gives the z
+	// axis, (w,z)=(1,1) gives the y axis. That is why the table below looks
+	// shuffled; it is not.
+	const double s = 0.7071067811865476;
+	struct { double qx, qy, qz; const char* n; } axes[3] = {
+		{ s, 0.0, 0.0, "x" },
+		{ 0.0, 0.0, s, "y" },
+		{ 0.0, s, 0.0, "z" } };
+	for (int i = 0; i < 3; i++)
+	{
+		visualization_msgs::InteractiveMarkerControl c;
+		c.orientation.w = s;
+		c.orientation.x = axes[i].qx;
+		c.orientation.y = axes[i].qy;
+		c.orientation.z = axes[i].qz;
+		c.name = std::string("rotate_") + axes[i].n;
+		c.interaction_mode = visualization_msgs::InteractiveMarkerControl::ROTATE_AXIS;
+		im.controls.push_back(c);
+		c.name = std::string("move_") + axes[i].n;
+		c.interaction_mode = visualization_msgs::InteractiveMarkerControl::MOVE_AXIS;
+		im.controls.push_back(c);
+	}
+
+	pose_handle_marker = im;
+	pose_handle_server->insert(im, boost::bind(&UIMUnode::poseHandleFeedback, this, _1));
+	pose_handle_menu->apply(*pose_handle_server, im.name);
+	refreshPoseHandle();
+	ROS_INFO_STREAM(cyan << "pose handle up on " << pnh.resolveName("pose_handle")
+			<< " for joint [" << pose_handle_joint << "] in frame ["
+			<< pose_handle_frame << "]" << reset);
+}
+
+// Put the handle exactly where the model is. Called at startup and after every
+// drag, so the handle can never drift away from the thing it is supposed to be
+// pointing at -- if the joint could only follow half your drag, the handle
+// springs back to the half it managed, and the gap you can see IS the missing
+// degree of freedom.
+void UIMUnode::refreshPoseHandle()
+{
+	if (!pose_handle_server || model == nullptr) return;
+
+	geometry_msgs::Pose p;
+	{
+		std::lock_guard<std::mutex> lock(ik_mtx);
+		const int jx = model->getJointSet().getIndex(pose_handle_joint);
+		if (jx < 0) return;
+		model->realizePosition(actualModelState);
+		const SimTK::Transform X =
+			model->getJointSet().get(jx).getChildFrame().getTransformInGround(actualModelState);
+		const SimTK::Quaternion q = X.R().convertRotationToQuaternion();
+		p.position.x = X.p()[0];
+		p.position.y = X.p()[1];
+		p.position.z = X.p()[2];
+		p.orientation.w = q[0];
+		p.orientation.x = q[1];
+		p.orientation.y = q[2];
+		p.orientation.z = q[3];
+	}
+	pose_handle_server->setPose(pose_handle_marker.name, p);
+	pose_handle_server->applyChanges();
+}
+
+void UIMUnode::dumpPoseHandleYaml()
+{
+	if (model == nullptr) return;
+	std::ostringstream os;
+	os << "\n# pose handle, joint [" << pose_handle_joint << "], paste where you keep poses:\n";
+	std::lock_guard<std::mutex> lock(ik_mtx);
+	const SimTK::Vector q = actualModelState.getQ();
+	// Every coordinate, not just the joint's: once you have moved the base by hand
+	// the whole q vector is the thing worth keeping, and a partial dump is how you
+	// end up reproducing three quarters of a pose.
+	for (const auto& kv : coordinateIndex)
+		os << "  " << kv.first << ": " << q[kv.second] << "\n";
+	ROS_WARN_STREAM(os.str());
+}
+
+void UIMUnode::poseHandleFeedback(const visualization_msgs::InteractiveMarkerFeedbackConstPtr& fb)
+{
+	typedef visualization_msgs::InteractiveMarkerFeedback FB;
+
+	if (fb->event_type == FB::MENU_SELECT)
+	{
+		if (fb->menu_entry_id == pose_handle_menu_snap)
+		{
+			refreshPoseHandle();
+			ROS_INFO_STREAM("pose handle snapped back onto the model");
+		}
+		else if (fb->menu_entry_id == pose_handle_menu_dump)
+			dumpPoseHandleYaml();
+		return;
+	}
+
+	// Solve on mouse-up only. Solving on every POSE_UPDATE fights the drag and
+	// makes the handle feel like it is made of jelly.
+	if (fb->event_type != FB::MOUSE_UP) return;
+
+	if (ik_enabled)
+		ROS_WARN_STREAM("IK IS ENABLED, so the solver overwrites whatever you set here on "
+				"the very next frame. Call ~/ik_disable first, then pose, then drag.");
+
+	// rviz normally echoes the frame the marker was inserted in. If it did not, the
+	// pose means something else and applying it would move the robot for no reason.
+	if (fb->header.frame_id != pose_handle_frame)
+	{
+		ROS_ERROR_STREAM("pose handle feedback arrived in frame [" << fb->header.frame_id
+				<< "] but the handle lives in [" << pose_handle_frame
+				<< "]. Refusing to guess a transform; nothing moved.");
+		refreshPoseHandle();
+		return;
+	}
+
+	const SimTK::Transform X_req(
+			SimTK::Rotation(SimTK::Quaternion(fb->pose.orientation.w, fb->pose.orientation.x,
+					fb->pose.orientation.y, fb->pose.orientation.z)),
+			SimTK::Vec3(fb->pose.position.x, fb->pose.position.y, fb->pose.position.z));
+
+	SimTK::Transform X_got;
+	std::string report;
+	if (!movePoseHandleJoint(X_req, X_got, report))
+	{
+		ROS_ERROR_STREAM("pose handle: " << report);
+		refreshPoseHandle();
+		return;
+	}
+	ROS_WARN_STREAM("POSE HANDLE: " << report);
+	refreshPoseHandle();
+}
+
+// Solve for the coordinates of pose_handle_joint that place its child frame at
+// X_G_C_req. Takes ik_mtx; do not call it holding the lock.
+bool UIMUnode::movePoseHandleJoint(const SimTK::Transform& X_G_C_req,
+		SimTK::Transform& X_G_C_achieved, std::string& report)
+{
+	std::lock_guard<std::mutex> lock(ik_mtx);
+
+	const int jx = model->getJointSet().getIndex(pose_handle_joint);
+	if (jx < 0) { report = "no joint named [" + pose_handle_joint + "]"; return false; }
+	const OpenSim::Joint& joint = model->getJointSet().get(jx);
+	const OpenSim::PhysicalFrame& childF = joint.getChildFrame();
+
+	std::vector<int> qix;
+	std::vector<const OpenSim::Coordinate*> coords;
+	for (int i = 0; i < joint.numCoordinates(); i++)
+	{
+		const OpenSim::Coordinate& c = joint.get_coordinates(i);
+		if (c.get_locked()) continue;   // locked on purpose, leave it where it is
+		auto it = coordinateIndex.find(c.getName());
+		if (it == coordinateIndex.end())
+		{
+			report = "coordinate [" + c.getName() + "] is not in the q index (quaternion joint?)";
+			return false;
+		}
+		coords.push_back(&c);
+		qix.push_back(it->second);
+	}
+	const int n = (int)qix.size();
+	if (n == 0) { report = "joint [" + pose_handle_joint + "] has no free coordinates"; return false; }
+	if (n > 6)  { report = "joint [" + pose_handle_joint + "] has more than 6 coordinates"; return false; }
+
+	SimTK::Vector q = actualModelState.getQ();
+
+	auto placeAndRealize = [&](const SimTK::Vector& qq) -> SimTK::Transform {
+		actualModelState.updQ() = qq;
+		model->realizePosition(actualModelState);
+		return childF.getTransformInGround(actualModelState);
+	};
+	// The 6-vector we are driving to zero: translation error, then the rotation
+	// vector of the orientation error. Both in ground, both small near the answer,
+	// which is what makes the linearisation legitimate.
+	auto errorOf = [&](const SimTK::Transform& X) -> SimTK::Vec6 {
+		SimTK::Vec6 e;
+		const SimTK::Vec3 dp = X_G_C_req.p() - X.p();
+		const SimTK::Rotation R_err = X_G_C_req.R() * ~X.R();
+		const SimTK::Vec4 aa = R_err.convertRotationToAngleAxis();
+		const SimTK::Vec3 dr = SimTK::Vec3(aa[1], aa[2], aa[3]) * aa[0];
+		for (int i = 0; i < 3; i++) { e[i] = dp[i]; e[3 + i] = dr[i]; }
+		return e;
+	};
+
+	SimTK::Transform X = placeAndRealize(q);
+	SimTK::Vec6 e = errorOf(X);
+	const double h = 1e-5;
+
+	for (int iter = 0; iter < 16; iter++)
+	{
+		// Jacobian of the POSE with respect to each coordinate. error(q+h) =
+		// target - pose(q+h) = e - dpose/dq * h, hence the (e - e_h)/h below.
+		SimTK::Vec6 J[6];
+		for (int j = 0; j < n; j++)
+		{
+			SimTK::Vector qh = q;
+			qh[qix[j]] += h;
+			const SimTK::Vec6 eh = errorOf(placeAndRealize(qh));
+			for (int i = 0; i < 6; i++) J[j][i] = (e[i] - eh[i]) / h;
+		}
+		placeAndRealize(q);
+
+		double A[6][7];
+		for (int r = 0; r < n; r++)
+		{
+			for (int c = 0; c < n; c++)
+			{
+				double acc = 0.0;
+				for (int i = 0; i < 6; i++) acc += J[r][i] * J[c][i];
+				A[r][c] = acc;
+			}
+			double acc = 0.0;
+			for (int i = 0; i < 6; i++) acc += J[r][i] * e[i];
+			A[r][n] = acc;
+		}
+		// Levenberg damping. A task direction the joint cannot move in (the tilt of
+		// a four-dof table) then simply does not move, instead of the solve blowing
+		// up trying to reach it. Not moving is the honest answer.
+		for (int r = 0; r < n; r++) A[r][r] += 1e-12 + 1e-6 * A[r][r];
+
+		// Gauss-Jordan with partial pivoting. n is at most 6; a hand-rolled solve
+		// is less risk here than pulling in another linear algebra dependency.
+		bool ok = true;
+		for (int c = 0; c < n; c++)
+		{
+			int piv = c;
+			for (int r = c + 1; r < n; r++)
+				if (std::fabs(A[r][c]) > std::fabs(A[piv][c])) piv = r;
+			if (std::fabs(A[piv][c]) < 1e-18) { ok = false; break; }
+			if (piv != c) for (int k = c; k <= n; k++) std::swap(A[c][k], A[piv][k]);
+			const double d = A[c][c];
+			for (int k = c; k <= n; k++) A[c][k] /= d;
+			for (int r = 0; r < n; r++)
+			{
+				if (r == c) continue;
+				const double f = A[r][c];
+				if (f == 0.0) continue;
+				for (int k = c; k <= n; k++) A[r][k] -= f * A[c][k];
+			}
+		}
+		if (!ok) break;
+
+		// Trust region: a drag can ask for something far away and the linearisation
+		// is only local. Cap the step rather than overshoot and oscillate.
+		double worst = 0.0;
+		for (int r = 0; r < n; r++) worst = std::max(worst, std::fabs(A[r][n]));
+		const double cap = 0.3;  // radians or metres, whichever the coordinate is
+		const double k = (worst > cap) ? cap / worst : 1.0;
+
+		SimTK::Vector qn = q;
+		for (int r = 0; r < n; r++)
+		{
+			double v = qn[qix[r]] + k * A[r][n];
+			if (coords[r]->get_clamped())
+				v = std::min(std::max(v, coords[r]->getRangeMin()), coords[r]->getRangeMax());
+			qn[qix[r]] = v;
+		}
+		const SimTK::Transform Xn = placeAndRealize(qn);
+		const SimTK::Vec6 en = errorOf(Xn);
+		// Only accept an improvement. Refusing to step is how we discover we have
+		// hit the limit of what this joint can express, which is the whole point.
+		if (en.norm() >= e.norm() * (1.0 - 1e-9))
+		{
+			placeAndRealize(q);
+			break;
+		}
+		q = qn; e = en; X = Xn;
+		if (e.norm() < 1e-10) break;
+	}
+
+	actualModelState.updQ() = q;
+	model->realizePosition(actualModelState);
+	X_G_C_achieved = childF.getTransformInGround(actualModelState);
+
+	const SimTK::Vec6 left = errorOf(X_G_C_achieved);
+	const double pos_mm  = SimTK::Vec3(left[0], left[1], left[2]).norm() * 1000.0;
+	const double rot_deg = SimTK::Vec3(left[3], left[4], left[5]).norm() * 180.0 / SimTK::Pi;
+
+	std::ostringstream os;
+	os << pose_handle_joint << " ->";
+	for (int r = 0; r < n; r++)
+		os << " " << coords[r]->getName() << "=" << q[qix[r]];
+	os << " | unreachable leftover " << pos_mm << " mm, " << rot_deg << " deg";
+	if (rot_deg > 0.05)
+		os << ". THAT IS A ROTATION THIS JOINT DOES NOT HAVE. Check the SpatialTransform "
+			"of " << pose_handle_joint << " for rotation axes with no coordinate attached "
+			"-- a tilt you cannot represent gets absorbed by the arm joints instead, and "
+			"then the markers fit while the mesh does not";
+	report = os.str();
+	return true;
+}
+
 // Attention, the caller needs to hold the mutex
 void UIMUnode::resetIK()
 {
@@ -730,6 +1117,10 @@ void UIMUnode::onInit()
 		resetIK();
 	}
 	initializeLoggers(loggerFileNameIK,&qRawLogger); 
+
+	// Last, because it needs the model, the coordinate index and (for its frame) the
+	// point getter, all of which are set up above.
+	setupPoseHandle();
 
 	// Future frederico and Claude: we are not calibrating IK without any data. it makes no sense.
 	//calibrate_ik();

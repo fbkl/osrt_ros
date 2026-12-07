@@ -31,6 +31,7 @@ See https://github.com/mysablehats/osrt_ros.git
   <depend>rviz</depend>
   <depend>urdf</depend>
   <depend>visualization_msgs</depend>
+  <depend>interactive_markers</depend>
   <depend>vicon_bridge</depend>
   <depend>pluginlib</depend>
   <depend>qtbase5-dev</depend>

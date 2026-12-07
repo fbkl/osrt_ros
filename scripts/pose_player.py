@@ -42,6 +42,10 @@ DEFAULT_POSE_FILE = "config/iiwa14_poses.yaml"
 def resolve(path):
     """package://pkg/rest -> absolute. Resolved here, in the process that opens
     the file, so it still works when a node is sent to another machine."""
+    # Pre-existing: main() calls resolve(args.file) before falling back to the package
+    # default, so `--list` with no file argument came in here as None and raised.
+    if path is None:
+        return None
     if not path.startswith("package://"):
         return os.path.expanduser(path)
     pkg, _, rest = path[len("package://"):].partition("/")
@@ -156,15 +160,64 @@ def main():
                          args.service, args.timeout)
             return 1
 
-    req = SetModelPoseSrvRequest()
-    req.pose = JointState()
-    req.pose.header.stamp = rospy.Time.now()
-    # Sorted so the log line is readable and two runs of the same pose look alike.
-    for name in sorted(pose):
-        req.pose.name.append(name)
-        req.pose.position.append(pose[name])
+    def build_req(pose_dict):
+        r = SetModelPoseSrvRequest()
+        r.pose = JointState()
+        r.pose.header.stamp = rospy.Time.now()
+        # Sorted so the log line is readable and two runs of the same pose look alike.
+        for name in sorted(pose_dict):
+            r.pose.name.append(name)
+            r.pose.position.append(pose_dict[name])
+        return r
+
+    req = build_req(pose)
+
+    # RE-READ THE FILE ON EVERY ~pose_it, instead of replaying whatever was on disk
+    # when this node started.
+    #
+    # The old behaviour cost an afternoon on 2026-12-07. The arm had been moved, the
+    # yaml was corrected to the new joint angles, and pose_it went on sending the
+    # stale pose for hours. The only symptom was a set of marker residuals that
+    # happened to equal the difference between the two poses exactly -- which looks
+    # exactly like a bad marker set, and nearly got the (correct) marker set
+    # overwritten to "fix" it. Editing a yaml while the rig stays up is the normal
+    # way to use this thing, so reading it once was the wrong default.
+    def reload_pose():
+        if not (pose_file and args.pose):
+            return None   # --set only: there is no file to re-read
+        poses, file_deg = load_poses(pose_file)
+        if args.pose not in poses:
+            raise ValueError("pose %r is no longer in %s" % (args.pose, pose_file))
+        chosen = poses[args.pose] or {}
+        blank = sorted(k for k, v in chosen.items() if v is None)
+        if blank:
+            raise ValueError("pose %r is not filled in yet: %s" % (args.pose, ", ".join(blank)))
+        fresh = dict(chosen)
+        for item in args.set:          # --set still wins, exactly as it does at startup
+            k, v = item.split("=", 1)
+            fresh[k.strip()] = float(v)
+        return to_radians(fresh, args.degrees or file_deg)
 
     def this_callback(empty_req): ## we don't use empty req for anything
+        nonlocal req
+        try:
+            fresh = reload_pose()
+            if fresh is not None:
+                was = dict(zip(req.pose.name, req.pose.position))
+                new_req = build_req(fresh)
+                changed = ["%s %+.6f -> %+.6f" % (n, was[n], v)
+                           for n, v in zip(new_req.pose.name, new_req.pose.position)
+                           if n in was and was[n] != v]
+                added = [n for n in new_req.pose.name if n not in was]
+                if changed or added:
+                    rospy.logwarn("%s changed on disk since the last pose_it: %s",
+                                  pose_file, "; ".join(changed + ["new: " + n for n in added]))
+                req = new_req
+        except Exception as e:
+            # Keep the last good pose rather than refuse outright: a half-saved yaml
+            # should not take the rig down mid-session. But say so, loudly, every time.
+            rospy.logerr("could not re-read %s (%s); replaying the pose I already had",
+                         pose_file, e)
         try:
             rospy.wait_for_service(args.service, timeout=args.timeout)
         except rospy.ROSException:
