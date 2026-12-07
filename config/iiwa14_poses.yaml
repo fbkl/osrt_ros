@@ -51,7 +51,7 @@ poses:
     table_roll:      +0.000000   # added 2026-12-07, see the note at the top
     table_tx:        +0.552700   # metres, map/vicon X
     table_ty:        +0.027700   # metres, map/vicon Y
-    table_tz:        +0.020500   # metres, map/vicon Z, up
+    table_tz:        +0.005500   # metres. was 0.0205; -15 mm for the marker standoff, 2026-12-07
 
   # The pose the arm was PARKED in when the vicon template was built and the
   # markers were stuck on. This is the pose that matters: the measured marker
@@ -71,7 +71,7 @@ poses:
     table_roll:      +0.000000   # added 2026-12-07, see the note at the top
     table_tx:        +0.552700   # metres, map/vicon X
     table_ty:        +0.027700   # metres, map/vicon Y
-    table_tz:        +0.020500   # metres, map/vicon Z, up
+    table_tz:        +0.005500   # metres. was 0.0205; -15 mm for the marker standoff, 2026-12-07
   
     ##wtf the arm moved somehow, or i am crazy, anyway, the pose rn is  np.deg2rad([ 10.31, 41.65, -9.58, -51.55, -0.58, 101.47, -19.79])
     #array([ 0.17994345,  0.72692963, -0.16720254, -0.89971723, -0.01012291,
@@ -91,4 +91,4 @@ poses:
     table_roll:      +0.000000   # added 2026-12-07, see the note at the top
     table_tx:        +0.552700   # metres, map/vicon X
     table_ty:        +0.027700   # metres, map/vicon Y
-    table_tz:        +0.020500   # metres, map/vicon Z, up
+    table_tz:        +0.005500   # metres. was 0.0205; -15 mm for the marker standoff, 2026-12-07
